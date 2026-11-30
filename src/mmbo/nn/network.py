@@ -174,19 +174,90 @@ class _BaseBNN(PyroModule):
         return mu
 
 class RegBNN(PyroModule):
-    """Bayesian Neural Network for Regression class.
-    
-    Parameters:
-    n_feat = feature dimension of input. The right-most tensor dimension *must* have this length, i.e.,
-        a 1d tensor is assumed to be a single observation rather than a vector of 1d observations. A 
-        vector of 1d observations should be passed in as a k-by-1 tensor.
-    n_out = dimension of output. Same caveat about dimension as n_feat.
-    hidden_widths = an iterable of the number of neurons in each hidden layer. Must be at least length 1.
-    activation = Which activation function to use after hidden layers
-    feature_means, feature_stds = used to normalize input before passing through network
-    out_means, out_stds = used to un-normalize output after coming out of the network. Having these
-        norm/unnorm layers in the network lets the Bayesian layers work with observations that are
-        all mean zero variance one, which is much nicer statistically.
+    """Bayesian neural network for (multi-output) regression.
+
+    A fully connected Bayesian neural network (BNN) whose last layer is a
+    conjugate Bayesian multivariate linear regression. With ``z_0`` the
+    normalized input, hidden layer ``k = 1, ..., L`` computes::
+
+        z_k = act(s_k * (W_{k-1} z_{k-1} / sqrt(h_{k-1}) + b_{k-1}))
+
+    where ``h_{k-1}`` is the width of ``z_{k-1}`` and ``s_k > 0`` scales
+    the slope of the activation function. The normalized outputs are
+    modeled as::
+
+        mu = b_L + W_L^T z_L / sqrt(h_L)
+        y ~ N(mu, Sigma)
+
+    with priors::
+
+        W_k, b_k ~ N(0, 1) elementwise,   k = 0, ..., L - 1
+        s_k ~ Gamma(2, 1),                k = 1, ..., L
+        Sigma^{-1} ~ Wishart(nu_0, V_0)
+        [b_L  W_L] | Sigma ~ MatrixNormal(0, Lambda_0, Sigma)
+
+    The ``1 / sqrt(h)`` factors keep the prior variance of the activations
+    finite as the layers get wider, so the network approximates the
+    Gaussian process limit of an infinitely wide BNN. Conditional on the
+    hidden layers, the last-layer prior is conjugate. This is what allows
+    :class:`RegBNNGuide` to use the exact conditional posterior of the last
+    layer in variational inference.
+
+    Inputs and outputs are normalized to mean zero and standard deviation
+    one inside the network, so the priors apply on the normalized scale.
+    Predictions are returned in the original units. Outputs may contain
+    ``nan`` to mark missing observations; inputs may not.
+
+    ``RegBNN`` is also the joint multi-modal model: concatenate all
+    modalities into one output vector, with ``nan`` wherever a modality
+    was not observed.
+
+    A model is usually created with :meth:`from_data`. The training data
+    is not stored in the model. It is passed as keyword arguments each
+    time the model is run (see :meth:`forward`).
+
+    Parameters
+    ----------
+    n_feat : int
+        Input dimension. Inputs must have this length in their last
+        dimension, so a single input dimension still needs shape ``(n, 1)``.
+    n_out : int
+        Output dimension, with the same convention as ``n_feat``.
+    hidden_widths : sequence of int, optional
+        Number of neurons in each hidden layer. At least one hidden layer
+        is required. Defaults to one layer of width ``2 * max(n_feat, n_out)``.
+    activation : {"relu", "elu", "gelu", "leaky_relu", "softplus", "tanh"}, default "relu"
+        Activation function applied after each hidden layer.
+    feature_means, feature_stds : torch.Tensor of shape (n_feat,)
+        Used to normalize the inputs. Computed by :meth:`from_data`, and
+        required when calling the constructor directly.
+    out_means, out_stds : torch.Tensor of shape (n_out,)
+        Used to normalize observed outputs and to un-normalize predictions.
+        Computed by :meth:`from_data`, and required when calling the
+        constructor directly.
+    prior_variance : float, default 0.01
+        Prior mean of the observation noise variance, on the normalized
+        output scale. The last-layer hyperparameters are
+        ``nu_0 = n_out + 5``, ``V_0 = I / (4 * prior_variance)`` (which
+        gives ``E[Sigma] = prior_variance * I``), and
+        ``Lambda_0 = I / prior_variance`` (which gives the last-layer
+        weights and biases a prior variance of order one).
+
+    See Also
+    --------
+    RegBNNGuide : The matching variational guide.
+    LayeredRegBNN : Multi-modal model with one network per auxiliary modality.
+
+    References
+    ----------
+    I. Taylor, J. Mueller and J. Bessac (2026). Multi-Modal Bayesian Neural
+    Network Surrogates with Conjugate Last-Layer Estimation. *Data Science
+    in Science*, 5(1), 2678022. https://doi.org/10.1080/26941899.2026.2678022
+
+    Examples
+    --------
+    >>> model = RegBNN.from_data(X_train, Y_train, hidden_widths = [256, 256])
+    >>> guide = RegBNNGuide(model)
     """
 
     def __init__(self, n_feat, n_out, hidden_widths=None, activation="relu",
@@ -204,9 +275,38 @@ class RegBNN(PyroModule):
 
     @staticmethod
     def from_data(X_train: torch.Tensor, Y_train: torch.Tensor, *args, **kwargs):
-        """Wrapper around the initializer for this class that determines n_feat, n_out,
-        feature_means, feature_stds, out_means, and out_stds automatically from supplied
-        tensors X_train and Y_train"""
+        """Create a model sized and normalized for the given training data.
+
+        Sets ``n_feat`` and ``n_out`` from the last dimensions of
+        ``X_train`` and ``Y_train``. Sets the normalization layers from the
+        mean and standard deviation of each input and output column,
+        ignoring ``nan`` values. The data itself is not stored in the
+        model, so it must be passed again when training (see
+        :func:`~mmbo.training.do_svi`) and when drawing posterior samples
+        (see :func:`~mmbo.nn.posterior_samples`).
+
+        Parameters
+        ----------
+        X_train : torch.Tensor of shape (n, n_feat)
+            Training inputs. May not contain ``nan``.
+        Y_train : torch.Tensor of shape (n, n_out)
+            Training outputs. ``nan`` marks a missing observation.
+        *args, **kwargs
+            Other arguments to the :class:`RegBNN` constructor:
+            ``hidden_widths``, ``activation`` and ``prior_variance``. Do not
+            pass ``n_feat``, ``n_out``, or the means and standard deviations;
+            these are computed from the data.
+
+        Returns
+        -------
+        RegBNN
+            The new model.
+
+        Examples
+        --------
+        >>> model = RegBNN.from_data(X_train, Y_train, hidden_widths = [256, 256],
+        ...                          activation = "tanh")
+        """
         n_feat = X_train.shape[-1]
         n_out = Y_train.shape[-1]
         X_mean,X_std = mean_std(X_train)
@@ -220,6 +320,48 @@ class RegBNN(PyroModule):
     def forward(self, *, 
                 X_train: torch.Tensor = None, Y_train: torch.Tensor = None, 
                 X_pred: torch.Tensor = None, sample_missing: bool = True):
+        """Run the model on training data, prediction inputs, or both.
+
+        Not usually called directly. Pyro calls it during training (through
+        ``svi.step`` or :func:`~mmbo.training.do_svi`), when drawing
+        posterior samples (:func:`~mmbo.nn.posterior_samples`), and when
+        predicting (:func:`~mmbo.nn.predictor`). Each of these passes its
+        keyword arguments through to this method. All arguments are
+        keyword-only.
+
+        The training data, if given, is run through the network first, and
+        ``Y_train`` is observed under the likelihood. The prediction inputs,
+        if given, are run through the network second, with the same
+        parameter values. Sample sites for the two are prefixed ``train/``
+        and ``pred/``, respectively.
+
+        Parameters
+        ----------
+        X_train : torch.Tensor of shape (n, n_feat), optional
+            Training inputs.
+        Y_train : torch.Tensor of shape (n, n_out), optional
+            Training outputs, with ``nan`` for missing observations. If
+            omitted while ``X_train`` is given, nothing is observed.
+        X_pred : torch.Tensor of shape (n_pred, n_feat), optional
+            Inputs at which to predict the mean function.
+        sample_missing : bool, default True
+            Whether to include a sample site (``train/Y_normed_full``) for
+            the training outputs with their missing values imputed. This
+            matches the imputation done by :class:`RegBNNGuide`. Passing
+            ``False`` skips the computational cost of that site when it isn't
+            needed; Pyro then warns that the guide has a sample site that the
+            model does not, which is expected.
+
+        Returns
+        -------
+        torch.Tensor or None
+            The mean function ``mu`` in the original output units, at
+            ``X_pred`` if given, otherwise at ``X_train``. ``None`` if neither
+            is given. Its shape is ``(n_pred, n_out)`` or ``(n, n_out)``.
+            In evaluation mode with batched parameter samples (as in
+            :func:`~mmbo.nn.predictor_batch`), a leading sample dimension is
+            added.
+        """
 
         # Feed the training data through first (if present)
         if X_train is not None:
@@ -243,10 +385,91 @@ def _vector_pack(tensors: Sequence[torch.Tensor]) -> torch.Tensor:
 
 
 class LayeredRegBNN(PyroModule):
-    """An architecture of two layers of RegBNN networks, with one main and all
-    the others feeding their output into the main as additional features. All networks
-    have the same input dimension (ignoring the additional inputs) and the inputs are assumed
-    to be from the same distribution."""
+    """Layered multi-modal Bayesian neural network for regression.
+
+    Combines ``M`` auxiliary networks, one per auxiliary modality, with a
+    main network for the main modality (the quantity of interest). Each
+    auxiliary network models its own modality from the input ``x``. The
+    main network takes ``x`` together with the auxiliary networks' mean
+    functions at ``x`` as its input::
+
+        y^(m) ~ N(mu^(m)(x), Sigma^(m)),    m = 1, ..., M
+        y     ~ N(mu(x, mu^(1)(x), ..., mu^(M)(x)), Sigma)
+
+    Every network has the same architecture and priors as :class:`RegBNN`,
+    with its own last-layer covariance. Because the auxiliary networks
+    predict their modalities wherever the main network needs them, the
+    modalities can be observed at different input locations. This makes
+    the model similar to multi-fidelity surrogates such as co-Kriging,
+    but it allows non-linear relationships between modalities.
+
+    During training, each auxiliary network is fit to its own data and
+    also evaluated at the main modality's training inputs, with the same
+    parameter values. Those evaluations become the extra inputs of the
+    main network. In other words, each sample site of an auxiliary
+    network (its weights, biases, activation scales and last-layer
+    covariance) is drawn once per call to :meth:`forward` and reused for
+    every evaluation of that network within the call. It is not redrawn
+    between the evaluation on the auxiliary training data, the evaluation
+    on the main training inputs, and the evaluation on the prediction
+    inputs. The main network therefore sees auxiliary outputs from the
+    same posterior draw that is fit to the auxiliary data. Predictions
+    are of the main modality's mean function.
+
+    All modalities must have the same input dimension, and their inputs
+    are assumed to come from the same distribution. Outputs of any
+    modality may contain ``nan`` to mark missing observations.
+
+    A model is usually created with :meth:`from_data`. The training data
+    is not stored in the model. It is passed as keyword arguments each
+    time the model is run (see :meth:`forward`).
+
+    Parameters
+    ----------
+    n_feat : int
+        Input dimension, shared by all modalities.
+    n_out_main : int
+        Output dimension of the main modality.
+    n_out_aux : sequence of int, default []
+        Output dimension of each auxiliary modality. The main network has
+        input dimension ``n_feat + sum(n_out_aux)``.
+    *args, **kwargs
+        Passed to every component network: ``hidden_widths``,
+        ``activation`` and ``prior_variance``, as described for
+        :class:`RegBNN`. All networks share the same values.
+    feature_means, feature_stds : torch.Tensor of shape (n_feat,)
+        Used to normalize the inputs of every network. Computed by
+        :meth:`from_data`, and required when calling the constructor
+        directly.
+    out_main_means, out_main_stds : torch.Tensor of shape (n_out_main,)
+        Used to normalize the main modality's outputs and un-normalize
+        its predictions. Computed by :meth:`from_data`, and required when
+        calling the constructor directly.
+    out_aux_means, out_aux_stds : sequence of torch.Tensor
+        One tensor of shape ``(n_out_aux[m],)`` per auxiliary modality.
+        Used to normalize that modality's outputs, and also to normalize
+        the auxiliary inputs of the main network. Computed by
+        :meth:`from_data`, and required when calling the constructor
+        directly.
+
+    See Also
+    --------
+    LayeredRegBNNGuide : The matching variational guide.
+    RegBNN : Single network, also used as the joint multi-modal model.
+
+    References
+    ----------
+    I. Taylor, J. Mueller and J. Bessac (2026). Multi-Modal Bayesian Neural
+    Network Surrogates with Conjugate Last-Layer Estimation. *Data Science
+    in Science*, 5(1), 2678022. https://doi.org/10.1080/26941899.2026.2678022
+
+    Examples
+    --------
+    >>> model = LayeredRegBNN.from_data(X_train_main, Y_train_main,
+    ...                                 X_train_aux, Y_train_aux,
+    ...                                 hidden_widths = [256, 256])
+    >>> guide = LayeredRegBNNGuide(model)
+    """
 
     def __init__(self, n_feat: int, n_out_main: int, n_out_aux: Sequence[int] = [], *args,
                  feature_means: Optional[torch.Tensor] = None, feature_stds: Optional[torch.Tensor] = None, 
@@ -289,6 +512,52 @@ class LayeredRegBNN(PyroModule):
     def from_data(X_train_main: torch.Tensor, Y_train_main: torch.Tensor,
                   X_train_aux: Sequence[torch.Tensor], Y_train_aux: Sequence[torch.Tensor],
                   *args, **kwargs) -> "LayeredRegBNN":
+        """Create a model sized and normalized for the given training data.
+
+        Sets ``n_feat``, ``n_out_main`` and ``n_out_aux`` from the last
+        dimensions of the training tensors. The input normalization, shared
+        by all networks, uses the mean and standard deviation of the inputs
+        of all modalities pooled together. Each modality's output
+        normalization uses the mean and standard deviation of that
+        modality's outputs. ``nan`` values are ignored throughout. The data
+        itself is not stored in the model, so it must be passed again when
+        training (see :func:`~mmbo.training.do_svi`) and when drawing
+        posterior samples (see :func:`~mmbo.nn.posterior_samples`).
+
+        Parameters
+        ----------
+        X_train_main : torch.Tensor of shape (n, n_feat)
+            Training inputs of the main modality. May not contain ``nan``.
+        Y_train_main : torch.Tensor of shape (n, n_out_main)
+            Training outputs of the main modality. ``nan`` marks a missing
+            observation.
+        X_train_aux : sequence of torch.Tensor
+            Training inputs of each auxiliary modality, each of shape
+            ``(n_m, n_feat)``. The modalities may be observed at different
+            input locations and in different numbers. At least one
+            auxiliary modality is required.
+        Y_train_aux : sequence of torch.Tensor
+            Training outputs of each auxiliary modality, each of shape
+            ``(n_m, n_out_aux[m])`` and matching ``X_train_aux``. ``nan``
+            marks a missing observation.
+        *args, **kwargs
+            Other arguments to the :class:`LayeredRegBNN` constructor:
+            ``hidden_widths``, ``activation`` and ``prior_variance``, shared
+            by all networks. Do not pass the dimensions or the means and
+            standard deviations; these are computed from the data.
+
+        Returns
+        -------
+        LayeredRegBNN
+            The new model.
+
+        Examples
+        --------
+        >>> model = LayeredRegBNN.from_data(X_train_main, Y_train_main,
+        ...                                 [X_train_aux1, X_train_aux2],
+        ...                                 [Y_train_aux1, Y_train_aux2],
+        ...                                 hidden_widths = [256, 256])
+        """
         X_norm = _vector_pack([X_train_main, *X_train_aux])
         n_feat = X_norm.shape[-1]
         n_out_main = Y_train_main.shape[-1]
@@ -310,7 +579,66 @@ class LayeredRegBNN(PyroModule):
                 X_train_main: Optional[torch.Tensor] = None, Y_train_main: Optional[torch.Tensor] = None,
                 X_train_aux: Optional[Sequence[torch.Tensor]] = None, Y_train_aux: Optional[Sequence[torch.Tensor]] = None, 
                 X_pred: Optional[torch.Tensor] = None, sample_missing: bool = True):
-        
+        """Run the model on training data, prediction inputs, or both.
+
+        Not usually called directly. Pyro calls it during training (through
+        ``svi.step`` or :func:`~mmbo.training.do_svi`), when drawing
+        posterior samples (:func:`~mmbo.nn.posterior_samples`), and when
+        predicting (:func:`~mmbo.nn.predictor`). Each of these passes its
+        keyword arguments through to this method. All arguments are
+        keyword-only.
+
+        If training data is given, it is run through the networks in this
+        order:
+
+        1. Each auxiliary network on its own training data, observing
+           ``Y_train_aux[m]`` (sample sites prefixed ``train_aux{m}/``).
+        2. Each auxiliary network on ``X_train_main`` (prefixed
+           ``maintrain_aux{m}/``).
+        3. The main network on ``X_train_main`` concatenated with the
+           outputs of step 2, observing ``Y_train_main`` (prefixed
+           ``train_main/``).
+
+        If ``X_pred`` is given, it is then run through the auxiliary networks
+        (prefixed ``pred_aux{m}/``) and, together with their outputs, through
+        the main network (prefixed ``pred_main/``). Each network's parameters
+        are drawn once per call and shared by all of these steps (see
+        :class:`LayeredRegBNN`).
+
+        Parameters
+        ----------
+        X_train_main : torch.Tensor of shape (n, n_feat), optional
+            Training inputs of the main modality. The auxiliary training data
+            is used only when this is given.
+        Y_train_main : torch.Tensor of shape (n, n_out_main), optional
+            Training outputs of the main modality, with ``nan`` for missing
+            observations. If omitted while ``X_train_main`` is given, the main
+            modality is not observed.
+        X_train_aux : sequence of torch.Tensor, optional
+            Training inputs of each auxiliary modality, each of shape
+            ``(n_m, n_feat)``. Required when ``X_train_main`` is given.
+        Y_train_aux : sequence of torch.Tensor, optional
+            Training outputs of each auxiliary modality, each of shape
+            ``(n_m, n_out_aux[m])``, with ``nan`` for missing observations.
+            Required when ``X_train_main`` is given.
+        X_pred : torch.Tensor of shape (n_pred, n_feat), optional
+            Inputs at which to predict the main modality's mean function.
+        sample_missing : bool, default True
+            Whether to include sample sites for the training outputs of each
+            modality with their missing values imputed. See
+            :meth:`RegBNN.forward`.
+
+        Returns
+        -------
+        torch.Tensor or None
+            The main modality's mean function in the original output units,
+            at ``X_pred`` if given, otherwise at ``X_train_main``. ``None`` if
+            neither is given. Its shape is ``(n_pred, n_out_main)`` or
+            ``(n, n_out_main)``. In evaluation mode with batched parameter
+            samples (as in :func:`~mmbo.nn.predictor_batch`), a leading
+            sample dimension is added.
+        """
+
         # Training
         if X_train_main is not None:
             # Training data through aux networks

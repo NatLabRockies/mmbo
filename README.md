@@ -64,7 +64,7 @@ Model options (accepted by `from_data` and by both model classes):
 
 * `hidden_widths`: the number of neurons in each hidden layer (at least one layer). Defaults to a single layer of width `2 * max(n_features, n_outputs)`.
 * `activation`: the activation function after each hidden layer: one of `"relu"` (default), `"elu"`, `"gelu"`, `"leaky_relu"`, `"softplus"` or `"tanh"`.
-* `prior_variance`: scale of the prior on the last layer (default `0.01`). Inputs and outputs are normalized to mean zero and standard deviation one inside the network, so this is relative to the normalized outputs.
+* `prior_variance`: the prior mean of the observation noise variance (default `0.01`). Inputs and outputs are normalized to mean zero and standard deviation one inside the network, so this is relative to the normalized outputs: the default says that, a priori, the noise is expected to account for about 1% of each output's variance. The last-layer prior is scaled to match, so the last-layer weights and biases still have a prior variance of order one.
 
 ### Layered BNN
 
