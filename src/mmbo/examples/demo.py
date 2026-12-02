@@ -1,3 +1,55 @@
+"""Demo multi-modal datasets built from multi-fidelity test functions.
+
+Each dataset is a dict with one main (high-fidelity) modality and one
+auxiliary modality made of several low-fidelity outputs. The auxiliary
+modality is observed on a larger grid that contains the main modality's
+grid, as in the paper's simulated datasets. All tensors are 2-dimensional,
+``(n, n_features)`` or ``(n, n_outputs)``.
+
+Keys:
+
+* ``"X_train_main"``, ``"Y_train_main"``: main modality training data.
+* ``"X_train_mm"``, ``"Y_train_mm"``: lists with one tensor each, the
+  auxiliary modality training data. They can be passed directly as
+  ``X_train_aux`` and ``Y_train_aux`` to :class:`~mmbo.nn.LayeredRegBNN`.
+* ``"X_test"``: test inputs, the same points as the auxiliary training
+  inputs.
+* ``"Y_test_main"``: the main modality at ``X_test``.
+* ``"Y_test_mm"``: a list with the auxiliary modality at ``X_test``.
+
+Datasets:
+
+``paciorek_demo``
+    The Paciorek function in 4 dimensions. Main modality:
+    :func:`~mmbo.examples.testfunc.paciorek_hf` on the grid
+    ``{0.475, 0.5625, 0.7375, 0.825}^4`` (256 points). Auxiliary modality:
+    :func:`~mmbo.examples.testfunc.paciorek_lf` with ``A2`` in
+    ``{0.25, 0.5, 0.75, 1}`` (4 outputs), on the main grid plus the grid
+    ``{0.3875, 0.51875, 0.65, 0.71825, 0.9125}^4`` (881 points).
+
+``branin_demo``
+    The Branin function in 2 dimensions. Main modality:
+    :func:`~mmbo.examples.testfunc.branin_hf` on the grid
+    ``{-2, -0.5, 1, 4, 5.5, 7} x {3, 4.5, 6, 9, 10.5, 12}`` (36 points).
+    Auxiliary modality: :func:`~mmbo.examples.testfunc.branin_lf` with
+    ``A1`` in ``{0, 0.514, 1}`` (3 outputs), on the grid
+    ``{-3.5, -2, ..., 8.5} x {1.5, 3, ..., 13.5}`` in steps of 1.5
+    (81 points), which contains the main grid.
+
+Examples
+--------
+>>> from mmbo.examples.demo import paciorek_demo
+>>> paciorek_demo["X_train_main"].shape
+torch.Size([256, 4])
+>>> [y.shape for y in paciorek_demo["Y_train_mm"]]
+[torch.Size([881, 4])]
+
+References
+----------
+I. Taylor, J. Mueller and J. Bessac (2026). Multi-Modal Bayesian Neural
+Network Surrogates with Conjugate Last-Layer Estimation. *Data Science in
+Science*, 5(1), 2678022, Appendix A.
+"""
 import itertools
 
 import torch
