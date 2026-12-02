@@ -261,8 +261,69 @@ class _BaseBNNGuide(PyroModule):
         
 
 class RegBNNGuide(PyroModule):
-    """A custom guide for RegBNN models that captures the kind of posterior dependence
-    that matters for the model's predictive abilities."""
+    """Variational guide for :class:`RegBNN`, with a conjugate last layer.
+
+    Approximates the posterior of a :class:`RegBNN` by::
+
+        Q(W, b, Sigma, Phi) = Q'(Phi) p(W_L, b_L, Sigma | Phi, data)
+
+    where ``Phi`` are the parameters of the hidden layers. ``Q'`` is a
+    mean-field approximation: independent normal distributions for every
+    hidden-layer weight and bias, and point estimates for the activation
+    scales ``s_k``. Given the hidden layers, the last layer is a Bayesian
+    multivariate linear regression with conjugate priors, so its exact
+    conditional posterior is used instead of a fitted approximation::
+
+        Sigma^{-1} | Phi, data ~ Wishart(nu_n, V_n)
+        [b_L  W_L] | Sigma, Phi, data ~ MatrixNormal(W_n, Lambda_n, Sigma)
+
+    The parameters ``nu_n``, ``V_n``, ``W_n`` and ``Lambda_n`` are computed in
+    closed form from the last hidden layer's activations at the training
+    inputs. For any given ``Q'``, this gives a closer approximation (in
+    KL-divergence) to the true posterior than any other choice of
+    last-layer distribution. It also leaves only ``Q'`` to be optimized.
+
+    Missing outputs (``nan``) are imputed before the last-layer posterior
+    is computed. For each output column, the missing values are drawn from
+    that column's posterior predictive distribution (a multivariate
+    Student-t) under a separate Bayesian linear regression on the observed
+    values. The guide always imputes, whatever the value of
+    ``sample_missing``, because the conjugate posterior needs complete
+    outputs.
+
+    Because the last-layer posterior depends on the training data, the
+    guide must be run with the same training data keyword arguments as
+    the model, both during training and when drawing posterior samples
+    with :func:`~mmbo.nn.posterior_samples`. It accepts the same keyword
+    arguments as :meth:`RegBNN.forward`.
+
+    Parameters
+    ----------
+    model : RegBNN
+        The model to approximate. The guide uses its layer widths,
+        activation function, normalization and prior hyperparameters.
+        The guide keeps a reference to the model, available as
+        ``guide.model``, but does not register it as a submodule.
+
+    See Also
+    --------
+    RegBNN : The matching model.
+    LayeredRegBNNGuide : Guide for the layered multi-modal model.
+
+    References
+    ----------
+    I. Taylor, J. Mueller and J. Bessac (2026). Multi-Modal Bayesian Neural
+    Network Surrogates with Conjugate Last-Layer Estimation. *Data Science
+    in Science*, 5(1), 2678022. https://doi.org/10.1080/26941899.2026.2678022
+
+    Examples
+    --------
+    >>> model = RegBNN.from_data(X_train, Y_train)
+    >>> guide = RegBNNGuide(model)
+    >>> svi = pyro.infer.SVI(model, guide, pyro.optim.Adam({"lr": 0.001}),
+    ...                      pyro.infer.Trace_ELBO())
+    >>> params, losses = do_svi(svi, X_train = X_train, Y_train = Y_train)
+    """
 
     def __init__(self, model: RegBNN):
         super().__init__()
@@ -296,6 +357,60 @@ class RegBNNGuide(PyroModule):
 
 
 class LayeredRegBNNGuide(PyroModule):
+    """Variational guide for :class:`LayeredRegBNN`, with conjugate last layers.
+
+    Applies the approximation of :class:`RegBNNGuide` to each component
+    network of a :class:`LayeredRegBNN`. Every network gets a mean-field
+    approximation for its hidden layers, point estimates for its
+    activation scales, and the exact conditional posterior of its last
+    layer given its hidden layers. Missing outputs of every modality are
+    imputed as in :class:`RegBNNGuide`.
+
+    Each auxiliary network's last-layer posterior is computed from that
+    modality's own training data. The main network's last-layer posterior
+    is computed from the main modality's training data, using as inputs
+    ``X_train_main`` together with the auxiliary networks' outputs at
+    ``X_train_main``. As in the model, each network's parameters are drawn
+    once per call and shared by all of its evaluations within the call.
+
+    Because the last-layer posteriors depend on the training data, the
+    guide must be run with the same training data keyword arguments as
+    the model, both during training and when drawing posterior samples
+    with :func:`~mmbo.nn.posterior_samples`. It accepts the same keyword
+    arguments as :meth:`LayeredRegBNN.forward`.
+
+    Parameters
+    ----------
+    model : LayeredRegBNN
+        The model to approximate. The guide uses the layer widths,
+        activation function, normalization and prior hyperparameters of
+        each of its networks. The guide keeps a reference to the model,
+        available as ``guide.model``, but does not register it as a
+        submodule.
+
+    See Also
+    --------
+    LayeredRegBNN : The matching model.
+    RegBNNGuide : Guide for a single network, with details of the
+        approximation.
+
+    References
+    ----------
+    I. Taylor, J. Mueller and J. Bessac (2026). Multi-Modal Bayesian Neural
+    Network Surrogates with Conjugate Last-Layer Estimation. *Data Science
+    in Science*, 5(1), 2678022. https://doi.org/10.1080/26941899.2026.2678022
+
+    Examples
+    --------
+    >>> model = LayeredRegBNN.from_data(X_train_main, Y_train_main,
+    ...                                 X_train_aux, Y_train_aux)
+    >>> guide = LayeredRegBNNGuide(model)
+    >>> svi = pyro.infer.SVI(model, guide, pyro.optim.Adam({"lr": 0.001}),
+    ...                      pyro.infer.Trace_ELBO())
+    >>> params, losses = do_svi(svi,
+    ...                         X_train_main = X_train_main, Y_train_main = Y_train_main,
+    ...                         X_train_aux = X_train_aux, Y_train_aux = Y_train_aux)
+    """
 
     def __init__(self, model: LayeredRegBNN):
         super().__init__()
@@ -354,7 +469,53 @@ class LayeredRegBNNGuide(PyroModule):
 
 
 def posterior_samples(guide: Union[RegBNNGuide, LayeredRegBNNGuide], params, num_samples, *args, **kwargs):
-    """Take a fitted guide and produce samples from it."""
+    """Draw samples of the model parameters from a fitted guide.
+
+    Runs the guide's model under :class:`pyro.infer.Predictive`, using
+    the fitted variational parameters in ``params``. Each sample draws the
+    hidden-layer parameters from the guide's approximation, then the
+    last-layer parameters from their exact conditional posterior given the
+    training data. The result can be passed to :func:`predictor` or
+    :func:`predictor_batch` to predict at new inputs.
+
+    The guide's last-layer posterior is computed from the training data,
+    so **the same training data keyword arguments used in training must
+    be passed here**. Without them, no sample sites are run and an empty
+    dict is returned.
+
+    This function puts the guide in evaluation mode; it does not change
+    the mode of the model.
+
+    Parameters
+    ----------
+    guide : RegBNNGuide or LayeredRegBNNGuide
+        The fitted guide. Its model is available as ``guide.model``.
+    params : dict
+        Parameter store state returned by :func:`~mmbo.training.do_svi`.
+    num_samples : int
+        Number of posterior samples to draw.
+    *args, **kwargs
+        Passed to the model and guide. Must include the training data:
+        ``X_train`` and ``Y_train`` for :class:`RegBNN`, or
+        ``X_train_main``, ``Y_train_main``, ``X_train_aux`` and
+        ``Y_train_aux`` for :class:`LayeredRegBNN`.
+
+    Returns
+    -------
+    dict of str to torch.Tensor
+        Samples of every sample site in the model, each with a leading
+        dimension of size ``num_samples``. These include the network
+        parameters (e.g. ``net.last_bW`` and ``net.precision``) and values
+        at the training inputs (e.g. ``train/mu``, and ``train/Y_normed_full``
+        for the training outputs with missing values imputed). Sites at
+        prediction inputs (names starting with ``pred``) are left out.
+
+    Examples
+    --------
+    >>> samples = posterior_samples(guide, params, 1000,
+    ...                             X_train = X_train, Y_train = Y_train)
+    >>> Y_pred = predictor(model, samples)(X_test)
+    """
     with pyro.get_param_store().scope(params):
         guide.eval()
         pred = Predictive(guide.model, guide = guide, num_samples = num_samples)
