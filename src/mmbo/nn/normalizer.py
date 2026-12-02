@@ -5,6 +5,23 @@ import pyro.nn as pnn
 __all__ = ["Normalizer", "PyroNormalizer", "UnNormalizer", "PyroUnNormalizer"]
 
 def mean_std(data: torch.Tensor, ndim=None):
+    """Mean and standard deviation of data, ignoring ``nan`` values.
+
+    Parameters
+    ----------
+    data : torch.Tensor
+        The data.
+    ndim : int, optional
+        Number of leading dimensions to reduce over. Defaults to all but
+        the last, giving one mean and standard deviation per column.
+
+    Returns
+    -------
+    means, stds : torch.Tensor
+        The means and the population standard deviations (dividing by the
+        number of non-``nan`` values), with the shape of the remaining
+        trailing dimensions.
+    """
     if ndim is None:
         ndim = data.ndim - 1
     dims = tuple(range(ndim))
@@ -29,22 +46,58 @@ class _MeanStdTransform(nn.Module):
     
     @classmethod
     def from_data(cls, X: torch.Tensor, ndim=1):
-        """Creates a Normalizer such that the given data would be normalized
-        to have mean zero and standard deviation one."""
+        """Create a transform fitted to the given data.
+
+        The means and standard deviations are computed from ``X``, so that
+        normalizing ``X`` gives mean zero and standard deviation one.
+
+        Parameters
+        ----------
+        X : torch.Tensor
+            The data. ``nan`` values are ignored.
+        ndim : int, default 1
+            Number of leading dimensions to reduce over when computing the
+            means and standard deviations (see :func:`mean_std`).
+
+        Returns
+        -------
+        Normalizer or UnNormalizer
+            A new instance of the class it is called on.
+        """
         means,stds = mean_std(X, ndim)
         return cls(means, stds)
-    
+
     def norm(self, X: torch.Tensor) -> torch.Tensor:
+        """Normalize: ``(X - means) / (stds + eps)``."""
         return (X - self.means) / (self.stds + self.eps)
-    
+
     def unnorm(self, Z: torch.Tensor) -> torch.Tensor:
+        """Un-normalize: ``Z * (stds + eps) + means``, the inverse of :meth:`norm`."""
         return Z * (self.stds + self.eps) + self.means
 
 class Normalizer(_MeanStdTransform):
-    """Normalizes data by first subtracting the means and then dividing by
-    the standard deviations. Normalizes along the first k dimensions of
-    the data, by using the standard tensor broadcasting when performing
-    the subtraction and division."""
+    """Normalize data using fixed means and standard deviations.
+
+    Calling the module computes ``(X - means) / (stds + eps)``, with
+    ``eps = 1e-5`` guarding against zero standard deviations. ``means`` and
+    ``stds`` broadcast against the trailing dimensions of ``X``, so with
+    per-column values the result has mean zero and standard deviation one
+    in each column. :meth:`unnorm` gives the inverse.
+
+    ``PyroNormalizer`` is the same class as a :class:`pyro.nn.PyroModule`,
+    for use inside Pyro models.
+
+    Parameters
+    ----------
+    means : torch.Tensor
+        Values to subtract, stored as a buffer.
+    stds : torch.Tensor
+        Values to divide by, stored as a buffer.
+
+    See Also
+    --------
+    UnNormalizer : The inverse transform as a module.
+    """
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         return self.norm(X)
@@ -52,8 +105,28 @@ class Normalizer(_MeanStdTransform):
 PyroNormalizer = pnn.PyroModule[Normalizer]
 
 class UnNormalizer(_MeanStdTransform):
-    """Performs the inverse operation of a normalizer, first multiplying by
-    the standard deviations then adding the means."""
+    """Un-normalize data using fixed means and standard deviations.
+
+    The inverse of :class:`Normalizer`. Calling the module computes
+    ``Z * (stds + eps) + means``, with ``eps = 1e-5``. :meth:`norm` gives
+    the forward normalization. :class:`~mmbo.nn.RegBNN` uses this to return
+    predictions in the original output units, and :meth:`norm` to
+    normalize the observed outputs.
+
+    ``PyroUnNormalizer`` is the same class as a :class:`pyro.nn.PyroModule`,
+    for use inside Pyro models.
+
+    Parameters
+    ----------
+    means : torch.Tensor
+        Values to add, stored as a buffer.
+    stds : torch.Tensor
+        Values to multiply by, stored as a buffer.
+
+    See Also
+    --------
+    Normalizer : The forward transform as a module.
+    """
 
     def forward(self, Z: torch.Tensor) -> torch.Tensor:
         return self.unnorm(Z)
