@@ -676,6 +676,46 @@ class LayeredRegBNN(PyroModule):
 
 
 def predictor(model, posterior_samples):
+    """Make a function that predicts the mean function at new inputs.
+
+    The returned function runs ``model`` once per posterior sample, each
+    time conditioned on that sample's parameter values, and stacks the
+    results. Each prediction is of the model's mean function ``mu``,
+    not of a noisy observation. For :class:`LayeredRegBNN` it is the
+    main modality's mean function.
+
+    The model can be in either training or evaluation mode. The
+    predictions are differentiable with respect to the inputs, so they
+    can be used in acquisition functions that are optimized by gradient
+    (see :mod:`mmbo.optim`). For many samples, :func:`predictor_batch`
+    gives the same predictions much faster.
+
+    Parameters
+    ----------
+    model : RegBNN or LayeredRegBNN
+        The model whose guide produced ``posterior_samples``.
+    posterior_samples : dict of str to torch.Tensor
+        Samples returned by :func:`posterior_samples`.
+
+    Returns
+    -------
+    callable
+        A function ``f(X_test)`` taking inputs of shape ``(n_test, n_feat)``
+        and returning predictions of shape ``(num_samples, n_test, n_out)``
+        in the original output units, one per posterior sample.
+
+    See Also
+    --------
+    predictor_batch : Batched version, faster for many samples.
+
+    Examples
+    --------
+    >>> samples = posterior_samples(guide, params, 1000,
+    ...                             X_train = X_train, Y_train = Y_train)
+    >>> Y_pred = predictor(model, samples)(X_test)  # (1000, n_test, n_out)
+    >>> Y_mean = Y_pred.mean(dim = 0)
+    >>> Y_lower, Y_upper = Y_pred.quantile(torch.tensor([0.05, 0.95]), dim = 0)
+    """
     numsamples = next(iter(posterior_samples.values())).shape[0]
     def conditioned_model(idx):
         return pyro.poutine.condition(model, data = {n:posterior_samples[n][idx] for n in posterior_samples})
