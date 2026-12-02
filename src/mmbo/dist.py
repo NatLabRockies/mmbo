@@ -12,9 +12,24 @@ __all__ = ["OrderedNormal", "OrderedHalfNormal", "MatrixNormal", "ConditionalMul
 
 
 class OrderedNormal(TorchDistribution):
-    """Distrubtion representing the joint distribution of order statistics
-    of a normal distribution. Useful for placing priors on layer biases to 
-    impose ordering constraints."""
+    """Joint distribution of the order statistics of a normal sample.
+
+    The distribution of ``n`` independent ``N(loc, scale^2)`` draws, sorted
+    into increasing order. Its density is ``n!`` times the product of the
+    normal densities, on increasing vectors. Useful for placing priors on
+    layer biases to impose ordering constraints.
+
+    Parameters
+    ----------
+    n : int
+        Number of draws, the length of each sampled vector.
+    loc : float or torch.Tensor
+        Mean of each draw.
+    scale : float or torch.Tensor
+        Standard deviation of each draw.
+    validate_args : bool, optional
+        Whether to validate the arguments, as for other Pyro distributions.
+    """
     
     has_rsample = True
     support = constraints.ordered_vector
@@ -55,9 +70,23 @@ class OrderedNormal(TorchDistribution):
 
 
 class OrderedHalfNormal(TorchDistribution):
-    """Distrubtion representing the joint distribution of order statistics
-    of a half ormal distribution. Useful for placing priors on layer biases to 
-    impose ordering and positivity constraints."""
+    """Joint distribution of the order statistics of a half-normal sample.
+
+    The distribution of ``n`` independent half-normal draws with scale
+    ``scale``, sorted into increasing order. Its density is ``n!`` times the
+    product of the half-normal densities, on positive increasing vectors.
+    Useful for placing priors on layer biases to impose ordering and
+    positivity constraints.
+
+    Parameters
+    ----------
+    n : int
+        Number of draws, the length of each sampled vector.
+    scale : float or torch.Tensor
+        Scale of each draw.
+    validate_args : bool, optional
+        Whether to validate the arguments, as for other Pyro distributions.
+    """
     
     has_rsample = True
     support = softplus_positive_ordered_vector
@@ -92,6 +121,47 @@ class OrderedHalfNormal(TorchDistribution):
 
 
 class MatrixNormal(TorchDistribution):
+    """Matrix normal distribution.
+
+    A random ``n x p`` matrix ``X`` has the matrix normal distribution
+    ``MN(M, U, V)`` when its column-stacked vectorization is multivariate
+    normal::
+
+        vec(X) ~ N(vec(M), V kron U)
+
+    The row covariance ``U`` (``n x n``) is the covariance among the
+    entries of each column, and the column covariance ``V`` (``p x p``) is
+    the covariance among the entries of each row. Both are given by their
+    lower Cholesky factors. Samples are drawn as
+    ``M + chol(U) @ E @ chol(V).T`` with ``E`` a matrix of independent
+    standard normals, so the distribution supports reparameterized sampling.
+
+    :class:`~mmbo.nn.RegBNN` uses this as the prior and conditional
+    posterior of its last-layer weights and biases, with row covariance
+    ``Sigma`` (the covariance of the outputs) and column covariance
+    ``Lambda``.
+
+    Parameters
+    ----------
+    loc : torch.Tensor of shape (..., n, p)
+        Mean matrix ``M``.
+    row_scale_tril : torch.Tensor of shape (..., n, n)
+        Lower Cholesky factor of the row covariance ``U``.
+    col_scale_tril : torch.Tensor of shape (..., p, p)
+        Lower Cholesky factor of the column covariance ``V``.
+    validate_args : bool, optional
+        Whether to validate the arguments, as for other Pyro distributions.
+
+    Raises
+    ------
+    ValueError
+        If the shapes of the scale factors do not match ``loc``.
+
+    Notes
+    -----
+    The event shape is ``(n, p)``. Leading dimensions of the three
+    parameters are broadcast together to give the batch shape.
+    """
 
     has_rsample = True
     support = real_matrix
@@ -156,13 +226,49 @@ class MatrixNormal(TorchDistribution):
         return n * half_V_logdet + p * half_U_logdet + (torch.log(twopi) + 1) * n * p / 2
 
 class ConditionalMultivariateNormal(TorchDistribution):
-    """
-    A class representing the conditional multivariate normal distribution
-    of unobserved values conditioned on observed values. It's meant to serve
-    as a kind of counterpart to the NanMaskedMultivariateNormal class.
+    """Multivariate normal distribution of missing values given observed ones.
 
-    Because the observed values in this distribution function kind of like
-    Delta distributions, this distribution should also not be used in MCMC.
+    A counterpart to :class:`pyro.distributions.NanMaskedMultivariateNormal`.
+    ``condition`` is a vector (or batch of vectors) in which finite entries
+    are observed and ``nan`` entries are missing. The distribution is over
+    complete vectors:
+
+    * The observed entries are fixed at their values in ``condition``.
+    * The missing entries follow the conditional multivariate normal
+      distribution given the observed entries, under ``N(loc, Sigma)``.
+
+    Samples are complete vectors, with the observed entries copied from
+    ``condition`` and the missing entries drawn from their conditional
+    distribution. Vectors in a batch may have different patterns of
+    missing entries. ``log_prob(value)`` is the conditional log density of
+    the missing entries of ``value``, ``log p(value) - log p(observed)``,
+    or ``-inf`` if ``value`` does not match ``condition`` at the observed
+    entries.
+
+    :class:`~mmbo.nn.RegBNN` uses this for the training outputs with
+    missing values imputed (the ``Y_normed_full`` sample site).
+
+    Because the observed entries act like point masses, this distribution
+    should not be used with MCMC.
+
+    Parameters
+    ----------
+    loc : torch.Tensor of shape (..., k)
+        Mean of the unconditioned distribution.
+    condition : torch.Tensor of shape (..., k)
+        Observed values, with ``nan`` for missing entries. Its batch shape
+        is broadcast with that of ``loc``.
+    covariance_matrix, precision_matrix, scale_tril : torch.Tensor of shape (..., k, k), optional
+        Covariance of the unconditioned distribution, given in exactly one
+        of these three forms, as for
+        :class:`pyro.distributions.MultivariateNormal`.
+    validate_args : bool, optional
+        Whether to validate the arguments, as for other Pyro distributions.
+
+    Raises
+    ------
+    ValueError
+        If the last dimensions of ``loc`` and ``condition`` differ.
     """
 
     arg_constraints = {
