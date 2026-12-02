@@ -727,11 +727,54 @@ def predictor(model, posterior_samples):
     return f
 
 def predictor_batch(model, posterior_samples):
-    """A predictor wrapper that functions by batched matrix operations, not looping over posterior samples.
-    Requires the model to be in eval mode, using the batched linear layers, etc."""
+    """Make a function that predicts the mean function at new inputs, batched.
+
+    Gives the same predictions as :func:`predictor`, but runs ``model``
+    once with all posterior samples at the same time, using batched matrix
+    operations, instead of looping over the samples. This is much faster
+    for many samples.
+
+    The batched operations are only used in evaluation mode, so each call
+    of the returned function switches ``model`` to evaluation mode and
+    then restores the mode it was in before. The model can therefore be in
+    either mode, and is left unchanged. The predictions are differentiable
+    with respect to the inputs.
+
+    Parameters
+    ----------
+    model : RegBNN or LayeredRegBNN
+        The model whose guide produced ``posterior_samples``.
+    posterior_samples : dict of str to torch.Tensor
+        Samples returned by :func:`posterior_samples`.
+
+    Returns
+    -------
+    callable
+        A function ``f(X_test)`` taking inputs of shape ``(n_test, n_feat)``
+        and returning predictions of shape ``(num_samples, n_test, n_out)``
+        in the original output units, one per posterior sample.
+        ``X_test`` must be 2-dimensional.
+
+    See Also
+    --------
+    predictor : Unbatched version, looping over posterior samples.
+
+    Examples
+    --------
+    >>> samples = posterior_samples(guide, params, 1000,
+    ...                             X_train = X_train, Y_train = Y_train)
+    >>> Y_pred = predictor_batch(model, samples)(X_test)  # (1000, n_test, n_out)
+    """
     expanded_samples = {n:posterior_samples[n].unsqueeze(1) for n in posterior_samples}
     def f(X_test: torch.Tensor):
         assert X_test.ndim == 2
-        with pyro.poutine.condition(data = expanded_samples):
-            return model(X_pred = X_test)
+        # The batched layers are only used in eval mode. Switch to it for
+        # this call and restore the caller's mode afterwards.
+        was_training = model.training
+        model.eval()
+        try:
+            with pyro.poutine.condition(data = expanded_samples):
+                return model(X_pred = X_test)
+        finally:
+            model.train(was_training)
     return f

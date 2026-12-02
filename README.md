@@ -176,14 +176,12 @@ Y_mean = Y_test_pred_layered.mean(dim = 0)
 Y_lower, Y_upper = Y_test_pred_layered.quantile(torch.tensor([0.05, 0.95]), dim = 0)
 ```
 
-`predictor` loops over the posterior samples. `predictor_batch` gives the same predictions using batched matrix operations, which is much faster for many samples. It requires the model to be in evaluation mode, and 2-dimensional test inputs:
+`predictor` loops over the posterior samples. `predictor_batch` gives the same predictions using batched matrix operations, which is much faster for many samples. It requires 2-dimensional test inputs. It switches the model to evaluation mode for each prediction and then restores the model's previous mode, so no mode changes are needed:
 
 ```python
 from mmbo.nn import predictor_batch
 
-model_layered.eval()
 Y_test_pred_layered = predictor_batch(model_layered, samples_layered)(X_test)
-model_layered.train()  # switch back before training the model further
 ```
 
 ### Missing data
