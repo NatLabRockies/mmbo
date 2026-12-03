@@ -1,3 +1,10 @@
+"""Bayesian neural network models and predictors.
+
+Defines the two surrogate models, :class:`RegBNN` and
+:class:`LayeredRegBNN`, and the functions :func:`predictor` and
+:func:`predictor_batch` that use posterior samples to predict at new
+inputs. The matching guides are in :mod:`mmbo.nn.guide`.
+"""
 import math
 from typing import Sequence, Optional
 

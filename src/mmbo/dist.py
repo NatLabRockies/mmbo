@@ -1,3 +1,16 @@
+"""Probability distributions used by the models.
+
+* :class:`MatrixNormal`: the matrix normal distribution, used for the
+  prior and conditional posterior of each network's last layer.
+* :class:`ConditionalMultivariateNormal`: the distribution of the missing
+  entries of a vector given its observed entries, used for imputing
+  missing outputs.
+* :class:`OrderedNormal` and :class:`OrderedHalfNormal`: the order
+  statistics of normal and half-normal samples, for priors with ordering
+  constraints.
+
+All are Pyro distributions. They can be used in any Pyro model.
+"""
 import torch
 from torch.distributions.utils import _standard_normal
 

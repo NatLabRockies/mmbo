@@ -1,3 +1,12 @@
+"""Normalization layers based on means and standard deviations.
+
+The models normalize their inputs and outputs to mean zero and standard
+deviation one inside the network, so that their priors apply on a
+standard scale. They un-normalize their predictions back to the original
+units. This module provides the layers that do this, and
+:func:`mean_std`, which computes the statistics while ignoring ``nan``
+values.
+"""
 import torch
 from torch import nn
 import pyro.nn as pnn

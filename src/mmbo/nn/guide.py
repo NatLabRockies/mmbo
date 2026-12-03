@@ -1,3 +1,9 @@
+"""Variational guides with conjugate last layers, and posterior sampling.
+
+Defines :class:`RegBNNGuide` and :class:`LayeredRegBNNGuide`, the guides
+for the models in :mod:`mmbo.nn.network`, and :func:`posterior_samples`,
+which draws samples of the model parameters from a fitted guide.
+"""
 import math
 from typing import Optional, Sequence, Union
 

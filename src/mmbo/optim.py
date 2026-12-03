@@ -1,3 +1,33 @@
+"""Acquisition functions for Bayesian optimization, and their optimization.
+
+The acquisition functions take a fitted model, posterior samples from
+:func:`~mmbo.nn.posterior_samples`, and candidate inputs. They estimate
+their value by Monte Carlo over the posterior samples of the model's
+mean function. All assume the objective is to be **minimized**.
+
+* Expected improvement: :func:`expected_improvement`,
+  :func:`expected_improvement_softplus` and
+  :func:`expected_improvement_softplus_batch`.
+* Probability of improvement: :func:`probability_improvement`,
+  :func:`probability_improvement_sigmoid` and
+  :func:`probability_improvement_sigmoid_batch`.
+* Lower confidence bound: :func:`lcb`.
+
+The ``softplus`` and ``sigmoid`` variants are smooth, which helps
+gradient-based optimization. The ``_batch`` variants use
+:func:`~mmbo.nn.predictor_batch`.
+
+:func:`select_next_point` maximizes an acquisition function over a box
+to choose the next input to evaluate, and :func:`rect_sample` draws its
+starting points.
+
+Examples
+--------
+>>> objective = lambda X: expected_improvement_softplus(
+...     model, samples, X, Y_train.min())
+>>> X_next = select_next_point(objective, 10, low_lim, high_lim,
+...                            num_raw_samples = 1000)
+"""
 import warnings
 
 import torch

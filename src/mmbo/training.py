@@ -1,3 +1,8 @@
+"""Training of models by stochastic variational inference.
+
+Provides :func:`do_svi`, which runs Pyro's SVI with a stopping rule based
+on the trend of the loss. Each call uses its own parameter store scope.
+"""
 import statistics
 import scipy.stats as stats
 import copy

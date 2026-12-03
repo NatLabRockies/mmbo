@@ -1,3 +1,24 @@
+"""Constraints and transforms registered with :mod:`torch.distributions`.
+
+This module exports nothing with ``*``. ``mmbo`` imports it for its side
+effects: it defines some constraints and registers transforms for them,
+so that Pyro can handle parameters and distributions with these
+constraints.
+
+* ``real_matrix``: an alias for real matrices, the support of
+  :class:`~mmbo.dist.MatrixNormal`.
+* ``softplus_positive_ordered_vector``: positive, increasing vectors, the
+  support of :class:`~mmbo.dist.OrderedHalfNormal`. Registered with both
+  ``biject_to`` and ``transform_to`` as an ordered transform followed by
+  softplus, which avoids the overflow of an exponential.
+* ``nanmaskedreal`` and ``nanmaskedreal_vector``: real values that may be
+  ``nan``, the support of :class:`~mmbo.dist.ConditionalMultivariateNormal`.
+  ``nanmaskedreal`` is registered with both ``biject_to`` and
+  ``transform_to`` as the identity.
+* Lower Cholesky factors and positive definite matrices: bijections are
+  registered with ``biject_to`` only if the installed version of PyTorch
+  does not already provide them.
+"""
 import torch.distributions.constraints as constraints
 import torch.distributions.transforms as transforms
 import torch.distributions.constraint_registry as constraint_registry

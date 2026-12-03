@@ -1,3 +1,29 @@
+"""Test functions for surrogate modeling and multi-modal experiments.
+
+Most functions take a tensor of inputs with the input dimension last and
+return a tensor with an output dimension of length 1 last. Many have
+several *modes*, selected by an argument such as ``m`` or ``A1``. These are
+alternative versions of the function, such as low-fidelity versions or
+different variables, that can serve as auxiliary modalities.
+
+Multi-fidelity functions
+    :func:`branin_hf`, :func:`branin_lf`, :func:`paciorek_hf`,
+    :func:`paciorek_lf`, :func:`trid_hf` and :func:`trid_lf`. Standard
+    optimization test functions with the low-fidelity versions of Toal
+    (2015).
+Time series
+    :func:`timeseries_full`, a synthetic time series controlled by four
+    parameters, and :func:`timeseries_stat`, summary statistics of it.
+Tabulated data
+    :data:`era_wind` (observed and modeled wind at the Argonne tower),
+    :data:`li2_energy` and :data:`be2_energy` (bond energy curves). These
+    are interpolated by cubic splines, by :func:`make_tablefunc`.
+Simple functions
+    :func:`nice_periodic` and :func:`noisy_uvadlc`.
+
+The Branin, Paciorek, wind and time series functions are those used for
+the paper's simulated datasets (its Appendix A).
+"""
 from typing import Tuple
 
 import scipy.interpolate as interpolate
@@ -58,14 +84,14 @@ li2_energy = make_tablefunc(_li2_data, "Dist", "HF")
 li2_energy.__doc__ = """Energy of the Li2 molecule as a function of interatomic distance.
 
     Cubic-spline interpolation of tabulated energies for distances from
-    0.5 to 11, computed with four electronic-structure methods. Each
-    method is one mode: ``"HF"`` (the default), ``"LDA"``, ``"PBE"`` and
-    ``"B3LYP"``.
+    0.5 to 11 angstroms, computed with four electronic-structure methods.
+    Each method is one mode: ``"HF"`` (the default), ``"LDA"``, ``"PBE"``
+    and ``"B3LYP"``.
 
     Parameters
     ----------
     x : torch.Tensor
-        Interatomic distances.
+        Interatomic distances, in angstroms.
     m : str, default "HF"
         Method, one of ``li2_energy.modes``.
 
@@ -79,14 +105,14 @@ be2_energy = make_tablefunc(_be2_data, "Dist", "HF")
 be2_energy.__doc__ = """Energy of the Be2 molecule as a function of interatomic distance.
 
     Cubic-spline interpolation of tabulated energies for distances from
-    0.5 to 5, computed with four electronic-structure methods. Each method
-    is one mode: ``"HF"`` (the default), ``"LDA"``, ``"PBE"`` and
-    ``"B3LYP"``.
+    0.5 to 5 angstroms, computed with four electronic-structure methods.
+    Each method is one mode: ``"HF"`` (the default), ``"LDA"``, ``"PBE"``
+    and ``"B3LYP"``.
 
     Parameters
     ----------
     x : torch.Tensor
-        Interatomic distances.
+        Interatomic distances, in angstroms.
     m : str, default "HF"
         Method, one of ``be2_energy.modes``.
 

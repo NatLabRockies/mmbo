@@ -1,4 +1,15 @@
-### This file contains code for processing and extracting features from time series data
+"""Feature extraction and dimension reduction for time series modalities.
+
+Time series are tensors of shape ``(*batch_shape, var, time)``.
+
+* :func:`autocovar` summarizes each series by its auto- and
+  cross-covariances up to a given lag.
+* :class:`TSPCA` and :class:`VarTSPCA` reduce each series to a few
+  principal component coefficients and reconstruct series from them. In
+  the paper, the time series and daily wind modalities are reduced this
+  way before modeling, keeping enough components to explain 95% of the
+  variance.
+"""
 
 import torch_pca
 
