@@ -5,6 +5,7 @@ for the models in :mod:`mmbo.nn.network`, and :func:`posterior_samples`,
 which draws samples of the model parameters from a fitted guide.
 """
 import math
+from contextlib import contextmanager
 from typing import Optional, Sequence, Union
 
 from pyro.nn import PyroModule, PyroSample, PyroParam, PyroModuleList
@@ -20,7 +21,7 @@ from .network import RegBNN, LayeredRegBNN, _BaseBNN
 from ..dist import MatrixNormal
 from ..util import pd_inv_with_retry, p2st_with_retry, cholesky_with_retry
 
-__all__ = ["RegBNNGuide", "LayeredRegBNNGuide", "posterior_samples"]
+__all__ = ["RegBNNGuide", "LayeredRegBNNGuide", "posterior_samples", "allow_prior", "recondition", "recondition_aux"]
 
 def _init_scale(n: int) -> torch.Tensor:
     """Generate a random cholesky factor of a positive definite matrix
@@ -99,12 +100,15 @@ class _BaseBNNGuide(PyroModule):
         self._training_activations = None
         self._Y_train = None
         self._posterior_params = {}
+        self._allow_prior = False
 
         # Important note: Because of the caching in PyroModules with PyroSample members,
         # these sampling statements will only be executed once, on the first forward() pass
-        # through the module. In the intended use of this class (as a submodule of an outer 
+        # through the module. In the intended use of this class (as a submodule of an outer
         # module), therefore the first call of the model MUST have the training data on which the
-        # posterior is calculated.
+        # posterior is calculated, unless it is called inside an allow_prior() context, in which
+        # case the last layer distributions fall back to the model's prior. This is intended for
+        # when the last layer sites are conditioned on existing posterior samples.
         self.precision = PyroSample(lambda self: 
                 dist.Wishart(self._training_nu, scale_tril = self._training_V_tril, validate_args = False)
             )
@@ -127,7 +131,12 @@ class _BaseBNNGuide(PyroModule):
     def _clear_last_layer_training(self):
         self._training_activations = None
         self._Y_train = None
-        self._posterior_params = None
+        self._posterior_params = {}
+
+    @property
+    def _last_layer_site_names(self):
+        """Full names of the sample sites for this network's last layer parameters."""
+        return (f"{self._pyro_name}.precision", f"{self._pyro_name}.last_bW")
 
     @property
     def _last_layer_training_is_set(self):
@@ -189,46 +198,59 @@ class _BaseBNNGuide(PyroModule):
     @property
     def _training_nu(self):
         if "training_nu" not in self._posterior_params:
-            assert self._last_layer_training_is_set
-            training_nu = self.model.nu0 + self._Y_train.shape[:-1].numel()
+            if self._last_layer_training_is_set:
+                training_nu = self.model.nu0 + self._Y_train.shape[:-1].numel()
+            else:
+                assert self._allow_prior, "Last layer training data is not set (outside of an allow_prior() context)."
+                training_nu = self.model.nu0
             self._posterior_params["training_nu"] = training_nu
         return self._posterior_params["training_nu"]
 
     @property
     def _training_V_tril(self):
         if "training_V_tril" not in self._posterior_params:
-            assert self._last_layer_training_is_set
-            B = self._training_last_bW_mean
-            X = self._training_activations
-            Y = self._Y_train
-            SSE_dist = (Y - X @ B).mT @ (Y - X @ B)
-            Prior_dist = B.mT @ self.model.Lambda0_inv @ B
-            training_V_tril = p2st_with_retry(self.model.V0_inv + SSE_dist + Prior_dist)
+            if self._last_layer_training_is_set:
+                B = self._training_last_bW_mean
+                X = self._training_activations
+                Y = self._Y_train
+                SSE_dist = (Y - X @ B).mT @ (Y - X @ B)
+                Prior_dist = B.mT @ self.model.Lambda0_inv @ B
+                training_V_tril = p2st_with_retry(self.model.V0_inv + SSE_dist + Prior_dist)
+            else:
+                assert self._allow_prior, "Last layer training data is not set (outside of an allow_prior() context)."
+                training_V_tril = self.model.V0_tril
             self._posterior_params["training_V_tril"] = training_V_tril
         return self._posterior_params["training_V_tril"]
     
     @property
     def _training_last_bW_mean(self):
         if "training_last_bW_mean" not in self._posterior_params:
-            assert self._last_layer_training_is_set
-            Lambda_tril = self._training_Lambda_tril
-            X = self._training_activations
-            Y = self._Y_train
-            training_last_bW_mean = torch.linalg.multi_dot([Lambda_tril, Lambda_tril.mT, X.mT, Y])
+            if self._last_layer_training_is_set:
+                Lambda_tril = self._training_Lambda_tril
+                X = self._training_activations
+                Y = self._Y_train
+                training_last_bW_mean = torch.linalg.multi_dot([Lambda_tril, Lambda_tril.mT, X.mT, Y])
+            else:
+                assert self._allow_prior, "Last layer training data is not set (outside of an allow_prior() context)."
+                # Model stores the mean as (n_out, h_last + 1); this property is the transpose
+                training_last_bW_mean = self.model.last_bW_mean.mT
             self._posterior_params["training_last_bW_mean"] = training_last_bW_mean
         return self._posterior_params["training_last_bW_mean"]
 
     @property
     def _training_Lambda_tril(self):
         if "training_Lambda_tril" not in self._posterior_params:
-            assert self._last_layer_training_is_set
-            X = self._training_activations
-            Lambda_inv = self.model.Lambda0_inv + X.mT @ X
-            self._posterior_params["training_Lambda_tril"] = p2st_with_retry(Lambda_inv)
+            if self._last_layer_training_is_set:
+                X = self._training_activations
+                Lambda_inv = self.model.Lambda0_inv + X.mT @ X
+                self._posterior_params["training_Lambda_tril"] = p2st_with_retry(Lambda_inv)
+            else:
+                assert self._allow_prior, "Last layer training data is not set (outside of an allow_prior() context)."
+                self._posterior_params["training_Lambda_tril"] = self.model.Lambda0_tril
         return self._posterior_params["training_Lambda_tril"]
 
     def forward(self, X: torch.Tensor, Y: Optional[torch.Tensor] = None, label: str = "train"):
-        
+
         X_normed = self.model.norm.norm(X)
         Y_normed = self.model.unnorm.norm(Y) if Y is not None else None
 
@@ -440,10 +462,16 @@ class LayeredRegBNNGuide(PyroModule):
         # because its last-layer posterior needs a complete Y.
         # Training
         if X_train_main is not None:
-            # Training data through aux networks
-            for i in range(len(self.aux)):
-                self.aux[i](X_train_aux[i], Y_train_aux[i], label=f"train_aux{i}")
-            
+            # Training data through aux networks (skipped for any network not supplied)
+            n_aux = len(self.aux)
+            X_train_aux = [None] * n_aux if X_train_aux is None else X_train_aux
+            Y_train_aux = [None] * n_aux if Y_train_aux is None else Y_train_aux
+            for i in range(n_aux):
+                if (X_train_aux[i] is None) != (Y_train_aux[i] is None):
+                    raise ValueError(f"X_train_aux[{i}] and Y_train_aux[{i}] must both be supplied or both be None.")
+                if X_train_aux[i] is not None:
+                    self.aux[i](X_train_aux[i], Y_train_aux[i], label=f"train_aux{i}")
+
             # Pass main training X through aux networks
             aux_out_train = [self.aux[i](X_train_main, label=f"maintrain_aux{i}") for i in range(len(self.aux))]
             
@@ -527,3 +555,96 @@ def posterior_samples(guide: Union[RegBNNGuide, LayeredRegBNNGuide], params, num
         pred = Predictive(guide.model, guide = guide, num_samples = num_samples)
         samples = pred.get_samples(*args, **kwargs)
         return {n:samples[n].squeeze(1) for n in samples.keys() if not n.startswith("pred")}
+
+@contextmanager
+def allow_prior(guide: PyroModule):
+    """Within this context, any _BaseBNNGuide inside `guide` (including `guide` itself) that is
+    called without training data falls back to the model's prior for its last layer distributions,
+    instead of raising. Intended for when the last layer sites are conditioned on existing
+    posterior samples. Previous settings are restored on exit, so nesting is safe."""
+    subguides = [m for m in guide.modules() if isinstance(m, _BaseBNNGuide)]
+    previous = [m._allow_prior for m in subguides]
+    for m in subguides:
+        m._allow_prior = True
+    try:
+        yield guide
+    finally:
+        for m, p in zip(subguides, previous):
+            m._allow_prior = p
+
+def _recondition(guide: Union[RegBNNGuide, LayeredRegBNNGuide], params, samples,
+                 resample: Sequence[_BaseBNNGuide], carry_over: Sequence[str], **kwargs):
+    """Shared implementation of recondition() and recondition_aux().
+
+    Every parameter site of every subnetwork is held fixed at its value in `samples`, except the
+    last layer sites of the subnetworks in `resample`, which are redrawn from their full conditional
+    given the (new) training data in kwargs. The model's data-dependent sites (mu, activations,
+    etc.) are then regenerated, exactly as in posterior_samples(). Sites in `samples` whose names
+    start with any prefix in `carry_over` belong to training data that was not passed in, and are
+    copied over unchanged."""
+    subguides = [m for m in guide.modules() if isinstance(m, _BaseBNNGuide)]
+    prefixes = tuple(f"{m._pyro_name}." for m in subguides)
+    resampled = {n for m in resample for n in m._last_layer_site_names}
+    kept = {n: v for n, v in samples.items() if n.startswith(prefixes) and n not in resampled}
+
+    with pyro.get_param_store().scope(params), allow_prior(guide):
+        guide.eval()
+        # Pyro's Predictive does not accept both a guide and posterior samples, so run the guide
+        # (as the "model") conditioned on the kept sites, which returns just the redrawn sites...
+        redrawn = Predictive(guide, posterior_samples = kept)(**kwargs)
+        latent = {**kept, **redrawn}
+        # ...then run the model conditioned on all guide sites, returning all model sites
+        # exactly as posterior_samples() does.
+        new = Predictive(guide.model, posterior_samples = latent, return_sites = None)(**kwargs)
+        new = {n: new[n].squeeze(1) for n in new.keys() if not n.startswith("pred")}
+
+    carried = {n: v for n, v in samples.items() if carry_over and n.startswith(tuple(carry_over))}
+    return {**new, **carried}
+
+def recondition(guide: Union[RegBNNGuide, LayeredRegBNNGuide], params, samples, **kwargs):
+    """Take a fitted guide, existing posterior samples, and new training data, and 'recondition'
+    the samples on the new training data. This involves re-drawing the last layer parameters
+    (weights, biases, and error covariance) of the main network (the only network of a RegBNNGuide)
+    from their full conditional given the new training data and the existing hidden layer samples.
+    Presumably the training data would be the same as the data used to train the guide except for
+    one or two new observations. Then this function can be thought of as an approximate partial
+    posterior update, where retraining would be a more complete posterior update. This function
+    leaves posterior samples except for the last layer intact. If full new samples are desired,
+    posterior_samples() can be called with the new data.
+
+    kwargs are the training data, as passed to the guide: X_train and Y_train for a RegBNNGuide,
+    X_train_main and Y_train_main for a LayeredRegBNNGuide. For a LayeredRegBNNGuide the aux networks
+    are left exactly as they are in `samples`, so aux training data may not be passed; use
+    recondition_aux() to recondition on new aux data.
+
+    Returns a dictionary with the same structure as posterior_samples()."""
+    if isinstance(guide, LayeredRegBNNGuide):
+        if kwargs.get("X_train_aux") is not None or kwargs.get("Y_train_aux") is not None:
+            raise ValueError("recondition() keeps the aux networks fixed, so aux training data may not "
+                             "be passed. Use recondition_aux() to recondition on new aux data.")
+        resample = [guide.main]
+        carry_over = [f"train_aux{i}/" for i in range(len(guide.aux))]
+    else:
+        resample = [guide.net]
+        carry_over = []
+    return _recondition(guide, params, samples, resample, carry_over, **kwargs)
+
+def recondition_aux(guide: LayeredRegBNNGuide, params, samples,
+                    X_train_main: torch.Tensor, Y_train_main: torch.Tensor,
+                    X_train_aux: Sequence[Optional[torch.Tensor]], Y_train_aux: Sequence[Optional[torch.Tensor]]):
+    """Like recondition(), but for new aux training data in a LayeredRegBNNGuide. For each aux
+    network i with X_train_aux[i] supplied, its last layer parameters are re-drawn given the new
+    aux data. Elements of X_train_aux and Y_train_aux may be None, in which case that aux network
+    is left exactly as it is in `samples`. Because the outputs of the aux networks are inputs to
+    the main network, the main network's last layer is always re-drawn as well, which is why the
+    main training data is required.
+
+    Returns a dictionary with the same structure as posterior_samples()."""
+    if len(X_train_aux) != len(guide.aux) or len(Y_train_aux) != len(guide.aux):
+        raise ValueError(f"X_train_aux and Y_train_aux must have one element per aux network ({len(guide.aux)}).")
+    supplied = [x is not None for x in X_train_aux]
+    resample = [guide.main] + [a for a, s in zip(guide.aux, supplied) if s]
+    carry_over = [f"train_aux{i}/" for i, s in enumerate(supplied) if not s]
+    return _recondition(guide, params, samples, resample, carry_over,
+                        X_train_main = X_train_main, Y_train_main = Y_train_main,
+                        X_train_aux = X_train_aux, Y_train_aux = Y_train_aux)
